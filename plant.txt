@@ -1,0 +1,355 @@
+# =========================================================
+# Plant Disease Detection using Custom Scratch CNN
+# Author: Aman Gawar
+# GitHub Ready Python Script
+# =========================================================
+
+# =========================
+# INSTALL REQUIRED PACKAGES
+# =========================
+# pip install tensorflow tensorflow-datasets numpy matplotlib scikit-learn seaborn
+
+# =========================
+# IMPORT LIBRARIES
+# =========================
+import tensorflow as tf
+import tensorflow_datasets as tfds
+import numpy as np
+import matplotlib.pyplot as plt
+import seaborn as sns
+from sklearn.metrics import classification_report, confusion_matrix
+
+print("TensorFlow version:", tf.__version__)
+
+# =========================
+# LOAD DATASET
+# =========================
+dataset, info = tfds.load(
+    'plant_village',
+    split=['train'],
+    with_info=True,
+    as_supervised=True
+)
+
+print(info)
+
+NUM_CLASSES = info.features['label'].num_classes
+CLASS_NAMES = info.features['label'].names
+
+print("Number of classes:", NUM_CLASSES)
+print("Class names:", CLASS_NAMES)
+
+# =========================
+# CONFIG
+# =========================
+IMG_SIZE = 128
+BATCH_SIZE = 32
+AUTOTUNE = tf.data.AUTOTUNE
+EPOCHS = 80
+
+# =========================
+# PREPROCESSING
+# =========================
+def preprocess(image, label):
+    image = tf.image.resize(image, [IMG_SIZE, IMG_SIZE])
+    image = tf.cast(image, tf.float32) / 255.0
+    return image, label
+
+
+def augment(image, label):
+    image = tf.image.random_flip_left_right(image)
+    image = tf.image.random_flip_up_down(image)
+    image = tf.image.random_brightness(image, max_delta=0.2)
+    image = tf.image.random_contrast(image, lower=0.8, upper=1.2)
+    image = tf.image.random_saturation(image, lower=0.8, upper=1.2)
+    image = tf.image.rot90(
+        image,
+        k=tf.random.uniform(shape=[], minval=0, maxval=4, dtype=tf.int32)
+    )
+    image = tf.clip_by_value(image, 0.0, 1.0)
+    return image, label
+
+
+# =========================
+# DATA SPLIT
+# =========================
+full_data = dataset
+total_size = info.splits['train'].num_examples
+
+train_size = int(0.8 * total_size)
+val_size = int(0.1 * total_size)
+test_size = total_size - train_size - val_size
+
+print(f"Total images: {total_size}")
+print(f"Train: {train_size}, Val: {val_size}, Test: {test_size}")
+
+full_data = full_data.shuffle(10000, seed=42)
+
+train_ds = full_data.take(train_size)
+val_ds = full_data.skip(train_size).take(val_size)
+test_ds = full_data.skip(train_size + val_size)
+
+train_ds = (
+    train_ds
+    .map(preprocess, num_parallel_calls=AUTOTUNE)
+    .map(augment, num_parallel_calls=AUTOTUNE)
+    .shuffle(2000)
+    .batch(BATCH_SIZE)
+    .prefetch(AUTOTUNE)
+)
+
+val_ds = (
+    val_ds
+    .map(preprocess, num_parallel_calls=AUTOTUNE)
+    .batch(BATCH_SIZE)
+    .prefetch(AUTOTUNE)
+)
+
+test_ds = (
+    test_ds
+    .map(preprocess, num_parallel_calls=AUTOTUNE)
+    .batch(BATCH_SIZE)
+    .prefetch(AUTOTUNE)
+)
+
+# =========================
+# BUILD CUSTOM CNN
+# =========================
+def build_custom_cnn(num_classes):
+    model = tf.keras.Sequential([
+
+        # BLOCK 1
+        tf.keras.layers.Conv2D(32, (3, 3), padding='same',
+                               input_shape=(IMG_SIZE, IMG_SIZE, 3)),
+        tf.keras.layers.BatchNormalization(),
+        tf.keras.layers.Activation('relu'),
+        tf.keras.layers.Conv2D(32, (3, 3), padding='same'),
+        tf.keras.layers.BatchNormalization(),
+        tf.keras.layers.Activation('relu'),
+        tf.keras.layers.MaxPooling2D(2, 2),
+        tf.keras.layers.Dropout(0.25),
+
+        # BLOCK 2
+        tf.keras.layers.Conv2D(64, (3, 3), padding='same'),
+        tf.keras.layers.BatchNormalization(),
+        tf.keras.layers.Activation('relu'),
+        tf.keras.layers.Conv2D(64, (3, 3), padding='same'),
+        tf.keras.layers.BatchNormalization(),
+        tf.keras.layers.Activation('relu'),
+        tf.keras.layers.MaxPooling2D(2, 2),
+        tf.keras.layers.Dropout(0.25),
+
+        # BLOCK 3
+        tf.keras.layers.Conv2D(128, (3, 3), padding='same'),
+        tf.keras.layers.BatchNormalization(),
+        tf.keras.layers.Activation('relu'),
+        tf.keras.layers.Conv2D(128, (3, 3), padding='same'),
+        tf.keras.layers.BatchNormalization(),
+        tf.keras.layers.Activation('relu'),
+        tf.keras.layers.MaxPooling2D(2, 2),
+        tf.keras.layers.Dropout(0.3),
+
+        # BLOCK 4
+        tf.keras.layers.Conv2D(256, (3, 3), padding='same'),
+        tf.keras.layers.BatchNormalization(),
+        tf.keras.layers.Activation('relu'),
+        tf.keras.layers.Conv2D(256, (3, 3), padding='same'),
+        tf.keras.layers.BatchNormalization(),
+        tf.keras.layers.Activation('relu'),
+        tf.keras.layers.MaxPooling2D(2, 2),
+        tf.keras.layers.Dropout(0.3),
+
+        # BLOCK 5
+        tf.keras.layers.Conv2D(512, (3, 3), padding='same'),
+        tf.keras.layers.BatchNormalization(),
+        tf.keras.layers.Activation('relu'),
+        tf.keras.layers.Conv2D(512, (3, 3), padding='same'),
+        tf.keras.layers.BatchNormalization(),
+        tf.keras.layers.Activation('relu'),
+        tf.keras.layers.GlobalAveragePooling2D(),
+        tf.keras.layers.Dropout(0.4),
+
+        # FULLY CONNECTED
+        tf.keras.layers.Dense(512, activation='relu'),
+        tf.keras.layers.BatchNormalization(),
+        tf.keras.layers.Dropout(0.5),
+
+        tf.keras.layers.Dense(256, activation='relu'),
+        tf.keras.layers.BatchNormalization(),
+        tf.keras.layers.Dropout(0.4),
+
+        # OUTPUT
+        tf.keras.layers.Dense(num_classes, activation='softmax')
+    ])
+
+    return model
+
+
+model = build_custom_cnn(NUM_CLASSES)
+model.summary()
+
+# =========================
+# COMPILE MODEL
+# =========================
+lr_schedule = tf.keras.optimizers.schedules.CosineDecayRestarts(
+    initial_learning_rate=0.001,
+    first_decay_steps=1000,
+    t_mul=2.0,
+    m_mul=0.9
+)
+
+optimizer = tf.keras.optimizers.Adam(learning_rate=lr_schedule)
+
+model.compile(
+    optimizer=optimizer,
+    loss='sparse_categorical_crossentropy',
+    metrics=['accuracy']
+)
+
+print("Model compiled!")
+print("Total parameters:", model.count_params())
+
+# =========================
+# CALLBACKS
+# =========================
+callbacks = [
+    tf.keras.callbacks.EarlyStopping(
+        monitor='val_accuracy',
+        patience=10,
+        restore_best_weights=True,
+        verbose=1
+    ),
+
+    tf.keras.callbacks.ReduceLROnPlateau(
+        monitor='val_loss',
+        factor=0.5,
+        patience=5,
+        min_lr=1e-7,
+        verbose=1
+    ),
+
+    tf.keras.callbacks.ModelCheckpoint(
+        'best_model.h5',
+        monitor='val_accuracy',
+        save_best_only=True,
+        verbose=1
+    ),
+]
+
+# =========================
+# TRAIN MODEL
+# =========================
+history = model.fit(
+    train_ds,
+    epochs=EPOCHS,
+    validation_data=val_ds,
+    callbacks=callbacks,
+    verbose=1
+)
+
+print("Training complete!")
+print("Best validation accuracy:", max(history.history['val_accuracy']))
+
+# =========================
+# PLOT TRAINING CURVES
+# =========================
+fig, axes = plt.subplots(1, 2, figsize=(14, 5))
+
+# Accuracy
+axes[0].plot(history.history['accuracy'], label='Train Accuracy')
+axes[0].plot(history.history['val_accuracy'], label='Val Accuracy')
+axes[0].set_title('Model Accuracy')
+axes[0].set_xlabel('Epoch')
+axes[0].set_ylabel('Accuracy')
+axes[0].legend()
+axes[0].grid(True)
+
+# Loss
+axes[1].plot(history.history['loss'], label='Train Loss')
+axes[1].plot(history.history['val_loss'], label='Val Loss')
+axes[1].set_title('Model Loss')
+axes[1].set_xlabel('Epoch')
+axes[1].set_ylabel('Loss')
+axes[1].legend()
+axes[1].grid(True)
+
+plt.tight_layout()
+plt.savefig("training_curves.png", dpi=150)
+plt.show()
+
+# =========================
+# TEST EVALUATION
+# =========================
+model = tf.keras.models.load_model("best_model.h5")
+
+test_loss, test_acc = model.evaluate(test_ds)
+
+print(f"Test Loss: {test_loss:.4f}")
+print(f"Test Accuracy: {test_acc:.4f} ({test_acc * 100:.2f}%)")
+
+# =========================
+# CONFUSION MATRIX
+# =========================
+y_true = []
+y_pred = []
+
+for images, labels in test_ds:
+    preds = model.predict(images, verbose=0)
+    y_true.extend(labels.numpy())
+    y_pred.extend(np.argmax(preds, axis=1))
+
+y_true = np.array(y_true)
+y_pred = np.array(y_pred)
+
+cm = confusion_matrix(y_true, y_pred)
+
+plt.figure(figsize=(20, 16))
+sns.heatmap(
+    cm,
+    annot=False,
+    cmap='Blues',
+    xticklabels=CLASS_NAMES,
+    yticklabels=CLASS_NAMES
+)
+
+plt.title("Confusion Matrix")
+plt.xlabel("Predicted")
+plt.ylabel("Actual")
+plt.xticks(rotation=90)
+plt.tight_layout()
+plt.savefig("confusion_matrix.png", dpi=150)
+plt.show()
+
+print("\nClassification Report:\n")
+print(classification_report(y_true, y_pred, target_names=CLASS_NAMES))
+
+# =========================
+# SINGLE IMAGE PREDICTION
+# =========================
+def predict_disease(image_tensor, model, class_names):
+    img = tf.image.resize(image_tensor, [IMG_SIZE, IMG_SIZE])
+    img = tf.cast(img, tf.float32) / 255.0
+    img = tf.expand_dims(img, 0)
+
+    prediction = model.predict(img, verbose=0)
+
+    predicted_class = np.argmax(prediction[0])
+    confidence = prediction[0][predicted_class] * 100
+
+    print(f"Disease: {class_names[predicted_class]}")
+    print(f"Confidence: {confidence:.2f}%")
+
+    top3_idx = np.argsort(prediction[0])[-3:][::-1]
+
+    print("\nTop 3 Predictions:")
+    for idx in top3_idx:
+        print(f"{class_names[idx]}: {prediction[0][idx] * 100:.2f}%")
+
+
+# Test sample
+for images, labels in test_ds.take(1):
+    predict_disease(images[0], model, CLASS_NAMES)
+
+    plt.imshow(images[0])
+    plt.axis("off")
+    plt.show()
